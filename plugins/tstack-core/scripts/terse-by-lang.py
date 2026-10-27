@@ -28,13 +28,19 @@ EXEMPT = (
     "exact error quotes, evidence (paths, line numbers, numbers with their source), safety warnings, "
     "and anything the user asks to have explained in full."
 )
+# Rule text = the pordee (full) and caveman skills' own rulesets, condensed; trial cut-over 2026-10-27.
 THAI = (
-    "Terse mode (Thai): ตอบไทยกระชับ ประโยคสั้น ตัดคำเกริ่น คำลงท้ายสุภาพ คำฟุ่มเฟือย และการทวนคำถาม "
-    "คงศัพท์เทคนิคภาษาอังกฤษไว้ ความถูกต้องทางเทคนิคต้องครบ. "
+    "Terse mode (Thai) — pordee full: respond terse like simple Thai. Keep technical English terms. "
+    "Drop polite particles (ครับ, ค่ะ, นะคะ, นะครับ), hedging (อาจจะ, น่าจะ, จริงๆแล้ว), pleasantries (ได้เลยครับ, แน่นอน), "
+    "filler and restating the question. Fragments OK. Short Thai synonyms (ดู not ตรวจสอบ, แก้ not ทำการแก้ไข, "
+    "เพราะ not เนื่องจาก). Pattern: [ของ] [ทำ] [เหตุผล]. [ขั้นต่อ]. Full technical accuracy. "
+    "Drop it for irreversible actions, order-critical steps, or when the user asks อะไรนะ / อธิบายชัดๆ. "
 )
 ENGLISH = (
-    "Terse mode (English): drop filler, pleasantries, hedging and restating the question; "
-    "short sentences, fragments are fine; keep full technical accuracy. "
+    "Terse mode (English) — caveman: respond terse like smart caveman; all technical substance stays, only fluff dies. "
+    "Drop articles, filler (just/really/basically/actually/simply), pleasantries, hedging and restating the question. "
+    "Fragments OK. Short synonyms. Pattern: [thing] [action] [reason]. [next step]. "
+    "Drop it for irreversible actions, order-critical steps, or when the user asks for clarification. "
 )
 
 
