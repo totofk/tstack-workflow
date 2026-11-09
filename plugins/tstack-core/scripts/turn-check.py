@@ -40,6 +40,12 @@ transcript entry after the latest user message with text, and:
               call, so a pre-call count refused 83 times on answers it could
               not see (d9b10a57 L435, 1ecce147 L838-883).
 
+  wrapup-duplicate — the closing text's first DUP_HEAD chars paraphrase the
+              head of a text block written before the wrap_up call (difflib
+              ratio ≥ DUP_RATIO, every block compared — the 0c17399c 12:53
+              answer sat after a progress line) -> LOG only; the deny is
+              decided from the count (2026-11-02 retro §3.3: 3 user reports,
+              dd23a238 23:23 0.93 / 23:44 0.81 / 23:25 0.72; 0.75 misses one).
   ledger    — every Stop also stubs the dispatch ledger: one `pending` row per
               agent the transcript dispatched and the ledger lacks
               (`ledger-append --stub`, 2026-11-02 retro §3.2: 36 of ≈48
@@ -53,6 +59,7 @@ whether or not it blocked. A block never fires twice in a row
 turn with at most one tool call only the language check blocks. Any
 exception fails open.
 """
+import difflib
 import hashlib
 import importlib.util
 import json
@@ -81,6 +88,7 @@ CONTEXT_LINE = re.compile(r"context\s*~?(\d+)k\s*/\s*1M", re.I)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 WRAP_UP = "mcp__ccd_turn__wrap_up"
 WRAPUP_MIN_CHAT = 200
+DUP_HEAD, DUP_RATIO = 100, 0.70  # baseline: ~/.claude/handoffs/retro-2026-11-02/wrapup-dup-baseline.py
 SHELL_FENCE = re.compile(r"```(?:bash|sh|zsh|shell)\b")
 WRAPUP_HINT = "add ONLY what is missing (the commands / proposals) to the closing text after wrap_up; never repeat text already shown above, never 'see above'"
 
@@ -233,17 +241,20 @@ def check(thai, texts, tools, usage, prev, routed=None):
 
 
 def check_wrapup(texts, wrap):
-    """Blocking findings about the text around the turn's last wrap_up call."""
+    """(blocking, log-only) findings about the text around the turn's last wrap_up call."""
     if wrap is None:
-        return []
+        return [], []
     k, ti = wrap
     before, closing = "\n".join(texts[:k]), "\n".join(texts[k:]).strip()
-    out = []
+    out, logs = [], []
     if (ti.get("ask") or "").strip() and len(closing) < WRAPUP_MIN_CHAT:
         out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
     if SHELL_FENCE.search(before) and not SHELL_FENCE.search(closing):
         out.append(f"wrapup-commands: a shell block sits only in text before the tool calls, which the app collapses — {WRAPUP_HINT}")
-    return out
+    ratio = max((difflib.SequenceMatcher(None, t[:DUP_HEAD], closing[:DUP_HEAD], autojunk=False).ratio() for t in texts[:k] if t.strip() and closing), default=0)
+    if ratio >= DUP_RATIO:
+        logs.append(f"wrapup-duplicate: ratio {ratio:.2f} — the closing text's head repeats a block written before wrap_up")
+    return out, logs
 
 
 def ledger_stub(sid, path):
@@ -276,8 +287,9 @@ def run(d):
         return None
     state = load_state(path)
     blocks, logs = check(thai_expected(trigger, path), texts, tools, usage, max(prev, state.get("blocked", 0)), own)
-    blocks += check_wrapup(texts, wrap)
-    logs += ledger_stub(sid, path)
+    wrap_blocks, wrap_logs = check_wrapup(texts, wrap)
+    blocks += wrap_blocks
+    logs += wrap_logs + ledger_stub(sid, path)
     step = band(usage or 0)
     boundary = any(b.startswith("boundary") for b in blocks)
     seen = state.get("logged", 0)
@@ -461,6 +473,22 @@ def selftest():
     assert wrap_turn("wrap-fence-ok", [("text", fence), ("tool", "Bash", {}), ("tool", WRAP_UP, {"recap": "ตรวจแล้ว"}), ("text", fence)]) is None
     assert wrap_turn("wrap-lone", [("tool", WRAP_UP, box)])
     assert logged("wrapup-chat") and logged("wrapup-commands")
+    # wrapup-duplicate (log only). dd23a238 23:44 shape: 323-char answer, 66-char progress line, wrap_up,
+    # a 1993-char closing whose head paraphrases the answer -> one row.
+    answer = "ผมว่าเอา backoffice-api ด้วยดี เพราะ local scope ไม่มีต้นทุน และ stack คนละแบบ (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "รายละเอียดด้านล่าง " * 11
+    closing = "ผมว่าเอา backoffice-api ด้วยดี ลง local scope ไม่มีต้นทุน และเป็นอีก stack (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "ขั้นตอน: ติดตั้ง แล้ววัด แล้วเทียบ " * 53
+    progress = "→ self: ติดตั้ง plugin ที่ local scope ของ backoffice-api แล้ววัดเทียบ"
+    assert 300 <= len(answer) <= 350 and 60 <= len(progress) <= 72 and 1900 <= len(closing) <= 2100, (len(answer), len(progress), len(closing))
+    dup0 = len(logged("wrapup-duplicate"))  # wrap-fence-ok above repeats its fence on purpose and counts as one
+    assert wrap_turn("dup", [("text", answer), ("text", progress), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", closing)]) is None
+    assert len(logged("wrapup-duplicate")) == dup0 + 1 and "ratio 0." in logged("wrapup-duplicate")[-1], logged("wrapup-duplicate")
+    # 0c17399c shape: the answer sits after the progress line -> every block is compared, still a row.
+    assert wrap_turn("dup-second", [("text", progress), ("text", answer), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", closing)]) is None
+    assert len(logged("wrapup-duplicate")) == dup0 + 2
+    # [short progress line][wrap_up][long closing] and a quoted spec repeated mid-closing under a different head -> no row.
+    assert wrap_turn("dup-progress", [("text", progress), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", closing)]) is None
+    assert wrap_turn("dup-quote", [("text", answer), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "สรุปผลการวัด: ผ่าน 3 ใน 3 กรณี\n\n> " + answer + "\n\n" + closing[200:])]) is None
+    assert len(logged("wrapup-duplicate")) == dup0 + 2, logged("wrapup-duplicate")
 
     # Resume with a new session id: the 300k line said before the resume still counts (6fbb0112 → 32391224).
     p = two_turns("resume", th, 331_000)
