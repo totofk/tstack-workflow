@@ -40,6 +40,12 @@ transcript entry after the latest user message with text, and:
               call, so a pre-call count refused 83 times on answers it could
               not see (d9b10a57 L435, 1ecce147 L838-883).
 
+  ledger    — every Stop also stubs the dispatch ledger: one `pending` row per
+              agent the transcript dispatched and the ledger lacks
+              (`ledger-append --stub`, 2026-11-02 retro §3.2: 36 of ≈48
+              hand-backs unwritten). Rows added -> LOG only, naming the
+              `ledger-append --outcome` call main owes.
+
 Every finding is appended to ~/.claude/turn-check.log (TSV: ts, session,
 check, detail) so the Sunday retro counts them without a transcript scan,
 whether or not it blocked. A block never fires twice in a row
@@ -48,6 +54,7 @@ turn with at most one tool call only the language check blocks. Any
 exception fails open.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -56,8 +63,13 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from prompt_source import has_thai, kind, last_typed_prompt  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("ledger_append", os.path.join(HERE, "ledger-append.py"))
+la = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(la)
 
 # Band stops in tokens, the same scale the context-band mod draws (green -> yellow -> red).
 # Decision G, 2026-10-19: replaced "180k then every 50k" (6-8 lines per long session) with 3 stops;
@@ -234,6 +246,15 @@ def check_wrapup(texts, wrap):
     return out
 
 
+def ledger_stub(sid, path):
+    """Stub the ledger for the agents this transcript dispatched; a log finding when rows were added."""
+    try:
+        added, pending = la.stub(path, sid, la.ledger_path())
+    except Exception:
+        return []
+    return [f"ledger: +{added} stub rows, {pending} pending outcome — judge each with `ledger-append --outcome <agent> <correct|partial|blocked|wrong> [--note …]`"] if added else []
+
+
 def log(session_id, findings):
     if not findings:
         return
@@ -256,6 +277,7 @@ def run(d):
     state = load_state(path)
     blocks, logs = check(thai_expected(trigger, path), texts, tools, usage, max(prev, state.get("blocked", 0)), own)
     blocks += check_wrapup(texts, wrap)
+    logs += ledger_stub(sid, path)
     step = band(usage or 0)
     boundary = any(b.startswith("boundary") for b in blocks)
     seen = state.get("logged", 0)
@@ -283,6 +305,8 @@ def selftest():
     tmp = tempfile.mkdtemp(prefix="turn-check-selftest-")
     LOG = os.path.join(tmp, "turn-check.log")
     STATE_DIR = os.path.join(tmp, "state")
+    real_data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    os.environ["CLAUDE_PLUGIN_DATA"] = tmp  # the ledger stub writes here, never the real ledger
     sid = "turn-check-selftest"
 
     def transcript(name, prompts, reply, tools, usage=50_000):
@@ -339,6 +363,17 @@ def selftest():
         before = len(logged("routing"))
         assert run({"session_id": sid, "transcript_path": transcript(name, prompt, en, tools)}) is None
         assert len(logged("routing")) == before + rows, (name, logged("routing"))
+    # Ledger stub: a foreground Agent result in the turn -> one pending row in the (tmp) ledger and one `ledger` log row;
+    # the next Stop on the same transcript adds nothing.
+    p = transcript("ledger", prompt, en, [("Agent", {"subagent_type": "verify", "description": "verify r1"})])
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]},
+                            "toolUseResult": {"agentId": "a1234567890abcdef", "agentType": "verify", "resolvedModel": "claude-opus-5-5",
+                                              "totalTokens": 1000, "totalToolUseCount": 4, "totalDurationMs": 60000}}) + "\n")
+    for _ in range(2):
+        assert run({"session_id": sid, "transcript_path": p}) is None
+    assert len(logged("ledger")) == 1 and "+1 stub rows, 1 pending" in logged("ledger")[0], logged("ledger")
+    assert len(la.read_rows(la.ledger_path())) == 2
     # Headless run: an Agent call without the line writes no row.
     os.environ["TSTACK_HEADLESS"] = "1"
     before = len(logged("routing"))
@@ -445,6 +480,10 @@ def selftest():
         pass
 
     assert (os.path.getsize(real_log) if os.path.exists(real_log) else None) == real_size, "real log was written"
+    if real_data is None:
+        del os.environ["CLAUDE_PLUGIN_DATA"]
+    else:
+        os.environ["CLAUDE_PLUGIN_DATA"] = real_data
     shutil.rmtree(tmp)
     print("turn-check selftest ok")
 
