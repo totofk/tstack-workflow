@@ -14,6 +14,12 @@ last typed message"). So:
   preamble, bash-input)    -> same lookup. Printing nothing here was the
                               2026-10-04..10 drift: 5 sessions answered in
                               English after a non-typed turn.
+  headless (TSTACK_HEADLESS set, 2026-11-02 retro §3.1 b): nobody types, so
+  when no typed message set a language the brief's language is the chat
+  language instead of the Thai default (7e6a017a 15:10 answered Thai to an
+  English brief "because the hook said so"; 3b95c05c 05:38 Vietnamese).
+  Interactive sessions keep the Thai default (a start_session brief is
+  English by rule and the user types Thai: 65dfad12).
 """
 import json
 import os
@@ -65,6 +71,8 @@ def rule(prompt: str, transcript_path: str = "") -> str:
     prev = last_typed_prompt(transcript_path, lambda c: kind(c) == "pasted" or bool(rule_for_typed(c.strip()))) if transcript_path else ""
     if prev and kind(prev) == "typed":
         return rule_for_typed(prev.strip())
+    if os.environ.get("TSTACK_HEADLESS"):
+        return (THAI if has_thai(prev or prompt) else ENGLISH) + EXEMPT
     return THAI + EXEMPT
 
 
@@ -110,6 +118,12 @@ if __name__ == "__main__":
             t.write(json.dumps({"type": "user", "message": {"role": "user", "content": brief}}) + "\n")
             only_pasted = t.name
         assert rule("<task-notification>x</task-notification>", only_pasted).startswith("Terse mode (Thai)")
+        # Headless: the same English brief, as the first turn and as history, sets English; a Thai brief stays Thai.
+        os.environ["TSTACK_HEADLESS"] = "1"
+        assert rule(brief, "/nonexistent").startswith("Terse mode (English)")
+        assert rule("<task-notification>x</task-notification>", only_pasted).startswith("Terse mode (English)")
+        assert rule('<pasted_content id="1">\nอ่าน HANDOFF ก่อน แล้วทำ item 1\n</pasted_content id="1">', "/nonexistent").startswith("Terse mode (Thai)")
+        del os.environ["TSTACK_HEADLESS"]
         os.unlink(only_pasted)
         # A typed English sentence still gets English (the mirror rule).
         assert rule("this fix seem was fixed only single places, but what I want is component fixing").startswith("Terse mode (English)")
