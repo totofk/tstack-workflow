@@ -66,7 +66,7 @@ def load_turn(path):
     for d in entries:
         for b in (d.get("message") or {}).get("content") or []:
             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == WRAP_UP:
-                buttons.update(a.get("message", "") for a in (b.get("input") or {}).get("actions") or [] if isinstance(a, dict))
+                buttons.update(v for a in (b.get("input") or {}).get("actions") or [] if isinstance(a, dict) for v in (a.get("message"), a.get("label")) if v)
     for start in range(len(entries) - 1, -1, -1):
         trigger = tc.user_text(entries[start])
         if kind(trigger) != "empty":
@@ -221,6 +221,11 @@ def selftest():
     button_turn = [th_trigger, said(long_en), {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": WRAP_UP, "input": b_box}]}},
                    user("B: build turn-check + verify-preflight, drop context-meter"), said(long_en)]
     assert checks(button_turn, b_box, "button") == ["wrapup-language"]
+    # 2db114e5 02:46: the click arrives as the label text (5+ Latin words) -> still not the chat language.
+    l_box = dict(b_box, actions=[{"label": "2387 + 5040 + 3 approved"}, {"label": "Approved-no-review 5"}])
+    label_turn = [th_trigger, said(long_en), {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": WRAP_UP, "input": l_box}]}},
+                  user("2387 + 5040 + 3 approved"), said(long_en)]
+    assert checks(label_turn, b_box, "button-label") == ["wrapup-language"]
 
     # Thai box after a Thai trigger with long chat -> pass.
     assert checks([thai_trigger, said(answer)], f_box) == []

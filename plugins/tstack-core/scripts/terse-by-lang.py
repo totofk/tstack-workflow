@@ -10,6 +10,9 @@ last typed message"). So:
                               (never flips the language), default Thai
   pasted block (resume prompt, report, start_session brief, <pasted_content>)
                            -> same lookup
+  reply-button click (text = a label of the last wrap_up call; 2db114e5
+  02:46 "2387 + 5040 + 3 approved" flipped a Thai session to English)
+                           -> same lookup
   queued / injected (task-notification, hand-back, slash command, scheduled
   preamble, bash-input)    -> same lookup. Printing nothing here was the
                               2026-10-04..10 drift: 5 sessions answered in
@@ -27,7 +30,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from prompt_source import has_thai, kind, last_typed_prompt  # noqa: E402
+from prompt_source import has_thai, is_button, kind, last_typed_prompt  # noqa: E402
 
 EXEMPT = (
     "Write in full as usual for: code, commits, PR text, files and artifacts, HANDOFF and resume prompts, "
@@ -62,7 +65,7 @@ def rule(prompt: str, transcript_path: str = "") -> str:
     k = kind(prompt)
     if k == "empty":
         return ""
-    if k == "typed":
+    if k == "typed" and not (transcript_path and is_button(prompt, transcript_path)):
         out = rule_for_typed(prompt.strip())
         if out:
             return out
@@ -127,6 +130,12 @@ if __name__ == "__main__":
         os.unlink(only_pasted)
         # A typed English sentence still gets English (the mirror rule).
         assert rule("this fix seem was fixed only single places, but what I want is component fixing").startswith("Terse mode (English)")
+        # 2db114e5 02:46: clicking the English reply button "2387 + 5040 + 3 approved" after Thai turns -> Thai.
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__ccd_turn__wrap_up",
+                                "input": {"recap": "x", "actions": [{"label": "2387 + 5040 + 3 approved"}]}}]}}) + "\n")
+        assert rule("2387 + 5040 + 3 approved", path).startswith("Terse mode (Thai)")
+        assert rule("please review the other two PRs as well", path).startswith("Terse mode (English)")
         os.unlink(path)
         print("terse-by-lang selftest ok")
         sys.exit(0)

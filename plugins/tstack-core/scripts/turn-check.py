@@ -75,7 +75,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from prompt_source import has_thai, kind, last_typed_prompt  # noqa: E402
+from prompt_source import has_thai, is_button, kind, last_typed_prompt  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("ledger_append", os.path.join(HERE, "ledger-append.py"))
 la = importlib.util.module_from_spec(_spec)
@@ -205,7 +205,8 @@ def sets_language(c: str) -> bool:
 
 
 def thai_expected(trigger: str, transcript_path: str) -> bool:
-    src = trigger if sets_language(trigger) else last_typed_prompt(transcript_path, sets_language)
+    """A reply-button click is not a typed turn (2db114e5 02:46): the language comes from the last typed message before it."""
+    src = trigger if sets_language(trigger) and not is_button(trigger, transcript_path) else last_typed_prompt(transcript_path, sets_language)
     return has_thai(src)
 
 
@@ -367,6 +368,16 @@ def selftest():
     for name, prompts in (("apply", ["ขอ verify ที่นี่", "apply"]), ("resume", ["ขอ verify ที่นี่", resume])):
         out = run({"session_id": sid, "transcript_path": transcript(name, prompts, en, ["Bash", "Bash"])})
         assert out and out["reason"].startswith("language"), (name, out)
+    # 2db114e5 02:46: Thai typed turns, a wrap_up with an English reply button, the click as the trigger,
+    # an English reply -> the chat language is still Thai -> block; the same text typed with no button -> English, pass.
+    p = transcript("button", ["ขอ review PR ที่ค้างทั้งหมด"], "ok", [])
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": WRAP_UP,
+                            "input": {"recap": "x", "actions": [{"label": "2387 + 5040 + 3 approved"}]}}]}}) + "\n")
+        f.write(open(transcript("button-2", ["2387 + 5040 + 3 approved"], en, ["Bash", "Bash"]), encoding="utf-8").read())
+    out = run({"session_id": sid, "transcript_path": p})
+    assert out and out["reason"].startswith("language"), out
+    assert run({"session_id": sid, "transcript_path": transcript("no-button", ["ขอ review PR ที่ค้างทั้งหมด", "2387 + 5040 + 3 approved"], en, ["Bash", "Bash"])}) is None
     # Queued turn after Thai: logged, never blocked.
     assert run({"session_id": sid, "transcript_path": transcript("queued", ["ขอ verify ที่นี่", "<task-notification>x</task-notification>"], en, ["Bash", "Bash"])}) is None
     # Routing: an Agent call or a repository edit without a `→` line -> one row, no block;
