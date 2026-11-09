@@ -30,7 +30,10 @@ transcript entry after the latest user message with text, and:
               to a reader and a `claude -p` run has none (2026-11-02 retro
               §3.1 c: ≈28 of 60 rows were headless).
   wrapup    — the turn called wrap_up, and (a) wrap_up had an `ask` and the
-              closing text after it is under WRAPUP_MIN_CHAT chars, or (b) a
+              closing text after it is under WRAPUP_MIN_CHAT chars — unless
+              the text before the call already had that much (the answer was
+              complete; a deny made 0c17399c 12:53 write it twice, 2026-11-06
+              retro D2) -> LOG `wrapup-chat-skip` instead; or (b) a
               shell fence sits only in text before the turn's tool calls
               (the desktop app collapses it, so "run the blocks above" points
               at nothing: 37dda5c5 04:21, 4c37721d 16:48) -> BLOCK. Moved here
@@ -248,7 +251,10 @@ def check_wrapup(texts, wrap):
     before, closing = "\n".join(texts[:k]), "\n".join(texts[k:]).strip()
     out, logs = [], []
     if (ti.get("ask") or "").strip() and len(closing) < WRAPUP_MIN_CHAT:
-        out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
+        if len(before.strip()) >= WRAPUP_MIN_CHAT:
+            logs.append(f"wrapup-chat-skip: closing {len(closing)} chars after {len(before.strip())} chars already written before wrap_up — no deny")
+        else:
+            out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
     if SHELL_FENCE.search(before) and not SHELL_FENCE.search(closing):
         out.append(f"wrapup-commands: a shell block sits only in text before the tool calls, which the app collapses — {WRAPUP_HINT}")
     ratio = max((difflib.SequenceMatcher(None, t[:DUP_HEAD], closing[:DUP_HEAD], autojunk=False).ratio() for t in texts[:k] if t.strip() and closing), default=0)
@@ -462,8 +468,12 @@ def selftest():
     assert len(long_th.encode()) >= 1500
     # d21f577c shape: a 28-char line, tools, wrap_up with an ask, then the 1.5 KB closing -> pass.
     assert wrap_turn("wrap-ok", [("text", "→ self: plugin repo ของผมเอง"), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", long_th)]) is None
-    # d9b10a57 L435 shape: the long answer sits before the call and nothing follows -> block.
-    out = wrap_turn("wrap-short", [("tool", "Bash", {}), ("text", long_th), ("tool", WRAP_UP, box), ("text", "รอคำตอบ")])
+    # d9b10a57 L435 / 0c17399c 12:53 shape: the full answer sits before the call, a short closing follows -> log only
+    # (2026-11-06 retro D2: the deny here made the model write the answer a second time).
+    assert wrap_turn("wrap-skip", [("tool", "Bash", {}), ("text", long_th), ("tool", WRAP_UP, box), ("text", "รอคำตอบ " * 10)]) is None
+    assert len(logged("wrapup-chat-skip")) == 1 and "no deny" in logged("wrapup-chat-skip")[0], logged("wrapup-chat-skip")
+    # Short text before the call and a short closing -> the deny stays.
+    out = wrap_turn("wrap-short", [("text", "→ self: plugin repo ของผมเอง"), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "รอคำตอบ")])
     assert out and out["reason"].startswith("wrapup-chat") and "never 'see above'" in out["reason"], out
     # 37dda5c5 04:21 shape: a bash fence only before the tools, closing says "the blocks above" -> block with the hint.
     fence = "รัน 5 บล็อกนี้ก่อน\n```bash\npnpm prisma:generate\n```\n"
