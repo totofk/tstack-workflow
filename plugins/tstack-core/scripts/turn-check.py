@@ -68,7 +68,7 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 WRAP_UP = "mcp__ccd_turn__wrap_up"
 WRAPUP_MIN_CHAT = 200
 SHELL_FENCE = re.compile(r"```(?:bash|sh|zsh|shell)\b")
-WRAPUP_HINT = "put the commands / proposals in the closing text after wrap_up, never 'see above'"
+WRAPUP_HINT = "add ONLY what is missing (the commands / proposals) to the closing text after wrap_up; never repeat text already shown above, never 'see above'"
 
 
 def user_text(d) -> str:
