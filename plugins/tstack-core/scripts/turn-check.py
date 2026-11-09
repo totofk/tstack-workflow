@@ -26,7 +26,9 @@ transcript entry after the latest user message with text, and:
               git repository, and no reply line starts with `→` -> LOG only.
               05deb162 l.642/807/1004/1280, c1025ec5 l.1628. Read-only and
               scratch-file turns are not checked (2026-10-25 retro: 185 rows,
-              0 complaints).
+              0 complaints). Skipped under TSTACK_HEADLESS: the line is owed
+              to a reader and a `claude -p` run has none (2026-11-02 retro
+              §3.1 c: ≈28 of 60 rows were headless).
   wrapup    — the turn called wrap_up, and (a) wrap_up had an `ask` and the
               closing text after it is under WRAPUP_MIN_CHAT chars, or (b) a
               shell fence sits only in text before the turn's tool calls
@@ -212,7 +214,7 @@ def check(thai, texts, tools, usage, prev, routed=None):
         step = band(usage)
         if step > prev and not CONTEXT_LINE.search("\n".join(texts)):
             blocks.append(f"boundary: context is {usage // 1000}k/1M, past the {CONTEXT_STOPS[step - 1] // 1000}k band stop for the first time this session — say the one-line `context Nk/1M (measured) · next: … · recommendation` (the user decides)")
-    if needs_routing(routed) and not any(ln.lstrip().startswith("→") for t in texts for ln in t.splitlines()):
+    if needs_routing(routed) and not os.environ.get("TSTACK_HEADLESS") and not any(ln.lstrip().startswith("→") for t in texts for ln in t.splitlines()):
         names = sorted({n for n, _ in routed})
         logs.append(f"routing: {len(routed)} tool calls ({', '.join(names)[:80]}) with an Agent call or a repository edit and no `→ delegate/self` line")
     return blocks, logs
@@ -337,6 +339,12 @@ def selftest():
         before = len(logged("routing"))
         assert run({"session_id": sid, "transcript_path": transcript(name, prompt, en, tools)}) is None
         assert len(logged("routing")) == before + rows, (name, logged("routing"))
+    # Headless run: an Agent call without the line writes no row.
+    os.environ["TSTACK_HEADLESS"] = "1"
+    before = len(logged("routing"))
+    assert run({"session_id": sid, "transcript_path": transcript("headless-agent", prompt, en, [("Agent", {"subagent_type": "verify"}), "Bash"])}) is None
+    assert len(logged("routing")) == before, logged("routing")
+    del os.environ["TSTACK_HEADLESS"]
     # A meta user entry (another session's message, Stop hook feedback) ends the routed window:
     # the earlier Agent call is not counted again in the turn after it (d9b10a57, 2026-10-26).
     for name, meta, active in (("agent-message", "Another Claude session sent a message:\n<agent-message>done</agent-message>", False),
