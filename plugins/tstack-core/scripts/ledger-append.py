@@ -15,7 +15,10 @@ meant for backfill only.
 Rejected (2026-10-25 retro: drift the weekly retro had to clean by hand):
 turns that are not an integer ("59 tool uses", blank), cost not in
 `<N.N>k tok` or `$x` form ("139419tok"), an outcome outside
-correct | partial | blocked | wrong | pending | -, tabs or newlines in any field.
+correct | partial | blocked | wrong | pending | -, tabs or newlines in any field,
+a lane that is neither a file in ~/.claude/agents/ nor one of ALIASES
+(review, retro — these need --model; 2026-11-06 retro §3.3 a: forensics /
+diagnose / prototype / apply were ad-hoc spellings of research / implement).
 Exit 2 with the reason on a rejected row; nothing is written.
 
 --stub (2026-11-02 retro §3.2: 36 of ≈48 hand-backs never written): the
@@ -46,6 +49,8 @@ OUTCOMES = ("correct", "partial", "blocked", "wrong", "pending", "-")
 JUDGED = ("correct", "partial", "blocked", "wrong")
 MODEL_IDS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-1"}
 AGENTS_DIR = os.path.expanduser("~/.claude/agents")
+# Lanes with no agents file that the retro stats already group (2026-11-06 retro §3.3 a: 50 + 25 rows); need --model.
+ALIASES = ("review", "retro")
 
 
 def ledger_path() -> str:
@@ -53,15 +58,21 @@ def ledger_path() -> str:
     return os.path.join(data, "dispatch-ledger.tsv")
 
 
-def lane_model(lane: str, agents_dir: str = AGENTS_DIR) -> str:
-    try:
-        text = open(os.path.join(agents_dir, lane + ".md"), encoding="utf-8").read()
-    except OSError:
-        raise ValueError(f"no lane file {agents_dir}/{lane}.md — pass --model with the exact id")
-    m = re.search(r"^model:\s*(\S+)", text, re.M)
-    if not m:
-        raise ValueError(f"{lane}.md has no model: line — pass --model")
-    return MODEL_IDS.get(m.group(1), m.group(1))
+def model_for(lane: str, model: str, agents_dir: str = AGENTS_DIR) -> str:
+    """--model, else the lane file's id. A lane that is neither a file, an alias nor the stub's other:<type> is rejected."""
+    path = os.path.join(agents_dir, lane + ".md")
+    if os.path.exists(path):
+        if model:
+            return model
+        m = re.search(r"^model:\s*(\S+)", open(path, encoding="utf-8").read(), re.M)
+        if not m:
+            raise ValueError(f"{lane}.md has no model: line — pass --model")
+        return MODEL_IDS.get(m.group(1), m.group(1))
+    if lane in ALIASES or lane.startswith("other:"):
+        if model:
+            return model
+        raise ValueError(f"lane {lane!r} has no lane file — pass --model with the exact id")
+    raise ValueError(f"lane {lane!r}: not a file in {agents_dir} and not an alias ({' | '.join(ALIASES)})")
 
 
 def cost(v: str) -> str:
@@ -83,7 +94,7 @@ def row(a, agents_dir: str = AGENTS_DIR) -> str:
         raise ValueError(f"wall_min {a.wall!r}: a number of minutes, or -")
     if a.outcome not in OUTCOMES:
         raise ValueError(f"outcome {a.outcome!r}: one of {' | '.join(OUTCOMES)}")
-    fields = [a.date or time.strftime("%Y-%m-%d"), a.session, a.agent, a.model or lane_model(a.lane, agents_dir),
+    fields = [a.date or time.strftime("%Y-%m-%d"), a.session, a.agent, model_for(a.lane, a.model, agents_dir),
               a.lane, a.weight, turns, cost(a.cost), wall, a.outcome, a.note]
     for name, f in zip(HEADER.split("\t"), fields):
         if not f.strip() or re.search(r"[\t\r\n]", f):
@@ -244,6 +255,23 @@ def selftest():
     over = parse()
     over.model = "claude-opus-5-5"
     assert row(over, agents).split("\t")[3] == "claude-opus-5-5"
+    # Lane = a file, an alias with --model, or the stub's other:<type>; anything else is rejected even with --model.
+    for lane in ("review", "retro", "other:general-purpose"):
+        alias = parse("--lane", lane)
+        try:
+            row(alias, agents)
+            raise AssertionError(f"{lane} accepted without --model")
+        except ValueError:
+            pass
+        alias.model = "claude-opus-5-5"
+        assert row(alias, agents).split("\t")[3:5] == ["claude-opus-5-5", lane]
+    adhoc = parse("--lane", "forensics")
+    adhoc.model = "claude-opus-5-5"
+    try:
+        row(adhoc, agents)
+        raise AssertionError("forensics accepted")
+    except ValueError as e:
+        assert "not a file" in str(e) and "review" in str(e), e
     backfill = row(parse("--turns", "-", "--cost", "-", "--wall", "-", "--outcome", "-"), agents).split("\t")
     assert backfill[6:10] == ["-", "-", "-", "-"], backfill
     for bad in (("--turns", "59 tool uses"), ("--turns", ""), ("--turns", " "), ("--cost", "139419tok"),
