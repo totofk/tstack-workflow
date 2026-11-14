@@ -29,7 +29,8 @@ then `preview_start` with the entry name from `workflow-config launch.entry` (`{
 | Check | Criterion |
 |---|---|
 | Previous round | `ls ~/.claude/handoffs/<task>/verify/` — existing scripts/report are listed in the brief for reuse |
-| Served tree = code under test | `lsof -a -p <next-server pid> -d cwd -Fn` = the worktree; `git -C <worktree> rev-parse --short HEAD` = the sha under test |
+| Disk | `df -h .` in the worktree shows ≥ 5 GB free; less = no dispatch, tell the user (on a full disk the secret gate denies every shell call and the run still ends `success`). The brief says "Run `df -h .` first" |
+| Served tree = code under test | `lsof -a -p <next-server pid> -d cwd -Fn` = the worktree; `git -C <worktree> rev-parse --short HEAD` = the sha under test. `~/.claude/scripts/verify/arm-check.sh <port> <worktree> <sha>` checks both (exit 1 prints got / want); a brief with two arms (base / branch) tells the verifier to run it before labelling any evidence with an arm |
 | Frontend server | `python3 <task evidence dir>/smoke.py`, where smoke.py does `urllib.request.urlopen('http://localhost:<port>/<entry-page>').status` → `200` (compiles the page so the chunk greps below are meaningful); `curl`/`wget` are refused by the shell gate; use `python3` urllib or node, saved as a script in the task's verify directory |
 | Bundle sanity | `grep -rl '<feature symbol>' <worktree>/.next/static/chunks` ≥ 1 file; `grep -rl 'localhost:<any other port>' …/chunks` = 0 files (a stale/foreign build output sends `/api/*` to another session's server and passes silently while that server is up — see the delivery rules, "Verify serves a private worktree") |
 | Worktree env | the worktree gets the main repo's `.env` by `ln -s ../../.env .env` (the secret gate allows a bare link/copy); port-specific overrides go in `.env.local`, listed in `.git/info/exclude` with the Edit tool (shell appends to that file are denied) |
