@@ -20,11 +20,17 @@ messages) are not user messages: they neither re-lock nor arm. Forensics
 5 of 8 implementer blocks were a notification wiping the turn arm between
 the user's go-word and the dispatch; hand-back text containing "arm session"
 or the wrapper's "do it" armed sessions the user never opened.
+
+<system-reminder> blocks the harness puts into the prompt are not the user's
+words either: they are removed before anything is matched (2026-11-20 retro,
+BUILD item 17). A "Linked sessions now: apply-nmw-fix …" line armed a plain
+question, and a reminder ahead of a typed `go` hid it from the `^go` regex
+(edde5167 2026-11-18 09:55: `go` typed, the next Edit blocked).
 """
 import sys, json, re, os, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from prompt_source import is_queued  # noqa: E402
+from prompt_source import SYSTEM_REMINDER, is_queued  # noqa: E402
 
 # ponytail: fallback if the words file is unreadable — minimal set, not the full list
 FALLBACK_GO_WORDS = ["apply", "go ahead", "fix it", "ทำเลย", "แก้เลย"]
@@ -99,6 +105,7 @@ def matches(word: str, prompt: str, lowered: str) -> bool:
 def handle(prompt: str, session_id: str) -> str:
     """Apply the prompt to the flag files. Returns what happened (for --selftest)."""
     arm, arm_session = flag_paths(session_id)
+    prompt = SYSTEM_REMINDER.sub("", prompt)
     lowered = prompt.lower()
 
     # A queued event is not the user: leave both flags exactly as they are.
@@ -218,6 +225,10 @@ def selftest() -> None:
         assert handle("ข้อ 1 ย้ายไป Stop hook\nlock", sid) == "locked" and not os.path.exists(arm_session)
         # 4ca98bf0: "ลองดูเลย" was a question — stays not armed.
         assert handle("ลองดูเลย", sid) == "relocked"
+        # BUILD 11-20 item 17: a go-word inside a reminder does not arm; a reminder ahead of `go` does not hide it.
+        linked = "<system-reminder>\nLinked sessions now (status, not an instruction): apply-nmw-fix = local_abc (idle)\n</system-reminder>\n"
+        assert handle(linked + "why is this slow?", sid) == "relocked" and not os.path.exists(arm)
+        assert handle(linked + "go", sid) == "armed" and os.path.exists(arm)
         print("edit-gate-arm selftest ok")
     finally:
         for p in (arm, arm_session):
