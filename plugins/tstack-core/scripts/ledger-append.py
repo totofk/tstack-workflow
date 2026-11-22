@@ -26,9 +26,12 @@ turn-check Stop hook passes the main transcript; every agent it dispatched
 is already there — a foreground Agent result is a `toolUseResult` with
 agentId / agentType / resolvedModel / totalTokens / totalToolUseCount /
 totalDurationMs (3b95c05c); a background launch carries agentId, isAsync and
-description, and its <task-notification> (read from `user` rows only — the
-same text is copied into queue-operation / attachment rows) brings
-<status> and <usage> (00b15f8b). Joined on agentId, one row per agent not
+description, and its <task-notification> brings <status> and <usage>
+(00b15f8b). The notification is a `user` row only when it lands while the
+main session is idle; mid-turn it is a queue-operation row (`content`) and a
+queued_command attachment (`attachment.prompt`) with no `user` row, so all
+three are read (2026-11-20 retro item 5: 1 of 13 sampled background agents
+had a `user` row, 544a0e15 got 0 of 3 rows). Joined on agentId, one row per agent not
 yet in the ledger: model = resolvedModel, lane = subagent_type (else
 other:<agentType>), weight -, turns = tool uses, cost = tokens as <N.N>k,
 wall = minutes, outcome `pending` (`blocked` with - turns/cost when the
@@ -149,6 +152,17 @@ def text_of(d) -> str:
     return c if isinstance(c, str) else ""
 
 
+def notice_of(d) -> str:
+    """Text that may hold a <task-notification>: a `user` row, a queue-operation row or a queued_command attachment."""
+    if d.get("type") == "queue-operation":
+        s = d.get("content")
+    elif d.get("type") == "attachment":
+        s = (d.get("attachment") or {}).get("prompt")
+    else:
+        s = text_of(d)
+    return s if isinstance(s, str) else ""
+
+
 def tag(s: str, name: str) -> str:
     m = re.search(rf"<{name}>(.*?)</{name}>", s, re.S)
     return m.group(1).strip() if m else ""
@@ -186,7 +200,8 @@ def agents_in(transcript_path: str, agents_dir: str = AGENTS_DIR):
             else:
                 out[r["agentId"]] = dict(meta, turns=str(r.get("totalToolUseCount", "-")), cost=f"{int(r.get('totalTokens', 0)) / 1000:.1f}k",
                                          wall=f"{int(r.get('totalDurationMs', 0)) / 60000:.1f}", outcome="pending")
-        elif "<task-notification>" in s and tag(s, "task-id") in launches:
+        elif "<task-notification>" in notice_of(d) and tag(notice_of(d), "task-id") in launches:
+            s = notice_of(d)
             meta = launches[tag(s, "task-id")]
             tokens, tools, ms = tag(s, "subagent_tokens"), tag(s, "tool_uses"), tag(s, "duration_ms")
             if tag(s, "status") == "completed" and tokens and tools and ms:
@@ -310,10 +325,12 @@ def selftest():
     def result(tid, **r):
         return entry(type="user", message={"content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}, toolUseResult=r)
 
-    def notice(agent, status, usage=""):
+    def notice(agent, status, usage="", idle=False):
+        """Mid-turn shape: enqueue, queued_command attachment, remove (544a0e15, b6475ee7, 3b9d5abc, e2607b54); idle adds a `user` row (b6475ee7 l.248)."""
         s = f"<task-notification>\n<task-id>{agent}</task-id>\n<status>{status}</status>\n<summary>Agent finished</summary>\n{usage}</task-notification>"
-        return [entry(type="queue-operation", operation="enqueue", content=s), entry(type="user", message={"role": "user", "content": s}),
-                entry(type="attachment", attachment={"content": s})]
+        rows = [entry(type="queue-operation", operation="enqueue", content=s), entry(type="attachment", attachment={"type": "queued_command", "prompt": s}),
+                entry(type="queue-operation", operation="remove", content=s)]
+        return rows + [entry(type="user", message={"role": "user", "content": s})] * idle
 
     typed = entry(type="user", message={"role": "user", "content": "verify ที่นี่"})
     fg = [typed, use("t1", subagent_type="verify", description="verify/opus pickup-type round 2"),
@@ -321,7 +338,7 @@ def selftest():
                  totalTokens=119206, totalToolUseCount=40, totalDurationMs=927194)]
     bg_ok = [use("t2", subagent_type="research", model="opus", description="review/opus backoffice-api#2377", run_in_background=True),
              result("t2", agentId="a7d0bfc5a24da8809", isAsync=True, status="async_launched", resolvedModel="claude-opus-5-5", description="review/opus backoffice-api#2377")]
-    bg_ok += notice("a7d0bfc5a24da8809", "completed", "<usage><subagent_tokens>53536</subagent_tokens><tool_uses>19</tool_uses><duration_ms>577855</duration_ms></usage>\n")
+    bg_ok += notice("a7d0bfc5a24da8809", "completed", "<usage><subagent_tokens>53536</subagent_tokens><tool_uses>19</tool_uses><duration_ms>577855</duration_ms></usage>\n", idle=True)
     bg_dead = [use("t3", subagent_type="verify", description="verify/opus r3", run_in_background=True),
                result("t3", agentId="a4325dc144d1d4c34", isAsync=True, status="async_launched", resolvedModel="claude-opus-5-5", description="verify/opus r3")]
     bg_dead += notice("a4325dc144d1d4c34", "stopped")
@@ -338,6 +355,16 @@ def selftest():
     assert "blr8q3w91" not in rows
     # Second Stop on the same transcript (and the copied notice rows): nothing new.
     assert stub(p, "3b95c05c", ledger, agents) == (0, 3)
+    # 544a0e15 shape: three background launches (two with no run_in_background) whose notices land mid-turn only -> 3 rows.
+    mid = [typed]
+    for i, (agent, lane, inp) in enumerate((("aaa12c07a1b77286d", "implement", {}), ("abe399f41259c90c8", "implement", {}),
+                                            ("a26a5f31ac57122b5", "research", {"run_in_background": True}))):
+        mid += [use(f"m{i}", subagent_type=lane, description=f"{lane} {i}", **inp),
+                result(f"m{i}", agentId=agent, isAsync=True, status="async_launched", resolvedModel="claude-opus-5-5", description=f"{lane} {i}")]
+        mid += notice(agent, "completed", "<usage><subagent_tokens>67131</subagent_tokens><tool_uses>22</tool_uses><duration_ms>198123</duration_ms></usage>\n")
+    mid_ledger = os.path.join(tmp, "mid-turn.tsv")
+    assert stub(transcript("mid-turn", mid), "544a0e15", mid_ledger, agents) == (3, 3)
+    assert all(ln.split("\t")[6:10] == ["22", "67.1k tok", "3.3", "pending"] for ln in read_rows(mid_ledger)[1:]), read_rows(mid_ledger)
     # Scheduled session: rows stay pending with the note.
     sched = transcript("sched", [entry(type="user", message={"role": "user", "content": "<scheduled-task name=\"pr-review\"> automated run"})] + fg)
     assert agents_in(sched, agents)["aa8a02b4475f1121f"]["note"].startswith("scheduled, unjudged; verify/opus")
