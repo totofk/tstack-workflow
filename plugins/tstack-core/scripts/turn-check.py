@@ -53,6 +53,13 @@ transcript entry after the latest user message with text, and:
               answer sat after a progress line) -> LOG only; the deny is
               decided from the count (2026-11-02 retro §3.3: 3 user reports,
               dd23a238 23:23 0.93 / 23:44 0.81 / 23:25 0.72; 0.75 misses one).
+  wrapup-status — the turn called wrap_up and neither of the first two
+              non-empty lines of the closing text starts with เสร็จ /
+              ยังไม่เสร็จ / รอคุณ (English chat: Done / Not done / Waiting on
+              you) -> BLOCK. Two lines, because line 1 may be "บันทึกแล้ว:
+              <path>". 2026-11-20 retro, BUILD item 8: "is it done?" typed 6
+              times in 4 sessions in one week (count-done-asks.py), e.g.
+              544a0e15 11-14 11:15Z after a closing that opened "Item 4 เสร็จแล้ว".
   ledger    — every Stop also stubs the dispatch ledger: one `pending` row per
               agent the transcript dispatched and the ledger lacks
               (`ledger-append --stub`, 2026-11-02 retro §3.2: 36 of ≈48
@@ -98,6 +105,7 @@ WRAPUP_MIN_CHAT = 200
 CLOSING_WAIT = 0.3
 DUP_HEAD, DUP_RATIO = 100, 0.70  # baseline: ~/.claude/handoffs/retro-2026-11-02/wrapup-dup-baseline.py
 SHELL_FENCE = re.compile(r"```(?:bash|sh|zsh|shell)\b")
+STATUS = {True: ("เสร็จ", "ยังไม่เสร็จ", "รอคุณ"), False: ("Done", "Not done", "Waiting on you")}
 WRAPUP_HINT = "add ONLY what is missing (the commands / proposals) to the closing text after wrap_up; never repeat text already shown above, never 'see above'"
 
 
@@ -252,8 +260,8 @@ def check(thai, texts, tools, usage, prev, routed=None):
     return blocks, logs
 
 
-def check_wrapup(texts, wrap):
-    """(blocking, log-only) findings about the text around the turn's last wrap_up call."""
+def check_wrapup(texts, wrap, thai=True):
+    """(blocking, log-only) findings about the text around the turn's last wrap_up call. thai = the chat language is Thai."""
     if wrap is None:
         return [], []
     k, ti = wrap
@@ -266,6 +274,9 @@ def check_wrapup(texts, wrap):
             out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
     if SHELL_FENCE.search(before) and not SHELL_FENCE.search(closing):
         out.append(f"wrapup-commands: a shell block sits only in text before the tool calls, which the app collapses — {WRAPUP_HINT}")
+    if not any(ln.startswith(STATUS[thai]) for ln in [ln.strip() for ln in closing.splitlines() if ln.strip()][:2]):
+        tokens = " / ".join(f"`{s}`" for s in STATUS[thai])
+        out.append(f"wrapup-status: neither of the first two lines of the closing text starts with {tokens} — open the closing message with the status of the task the user asked for; add only that line, never repeat the answer")
     ratio = max((difflib.SequenceMatcher(None, t[:DUP_HEAD], closing[:DUP_HEAD], autojunk=False).ratio() for t in texts[:k] if t.strip() and closing), default=0)
     if ratio >= DUP_RATIO:
         logs.append(f"wrapup-duplicate: ratio {ratio:.2f} — the closing text's head repeats a block written before wrap_up")
@@ -301,8 +312,9 @@ def run(d):
     if not trigger:
         return None
     state = load_state(path)
-    blocks, logs = check(thai_expected(trigger, path), texts, tools, usage, max(prev, state.get("blocked", 0)), own)
-    wrap_blocks, wrap_logs = check_wrapup(texts, wrap)
+    thai = thai_expected(trigger, path)
+    blocks, logs = check(thai, texts, tools, usage, max(prev, state.get("blocked", 0)), own)
+    wrap_blocks, wrap_logs = check_wrapup(texts, wrap, thai)
     blocks += wrap_blocks
     logs += wrap_logs + ledger_stub(sid, path)
     step = band(usage or 0)
@@ -486,10 +498,10 @@ def selftest():
     long_th = "ข้อ 1 ต้นเหตุจริงคือ hook มองไม่เห็น text ใน message เดียวกับ wrap_up · ข้อเสนอ: ย้าย check ไป Stop hook " * 12
     assert len(long_th.encode()) >= 1500
     # d21f577c shape: a 28-char line, tools, wrap_up with an ask, then the 1.5 KB closing -> pass.
-    assert wrap_turn("wrap-ok", [("text", "→ self: plugin repo ของผมเอง"), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", long_th)]) is None
+    assert wrap_turn("wrap-ok", [("text", "→ self: plugin repo ของผมเอง"), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "เสร็จ: " + long_th)]) is None
     # d9b10a57 L435 / 0c17399c 12:53 shape: the full answer sits before the call, a short closing follows -> log only
     # (2026-11-06 retro D2: the deny here made the model write the answer a second time).
-    assert wrap_turn("wrap-skip", [("tool", "Bash", {}), ("text", long_th), ("tool", WRAP_UP, box), ("text", "รอคำตอบ " * 10)]) is None
+    assert wrap_turn("wrap-skip", [("tool", "Bash", {}), ("text", long_th), ("tool", WRAP_UP, box), ("text", "รอคุณ " * 10)]) is None
     assert len(logged("wrapup-chat-skip")) == 1 and "no deny" in logged("wrapup-chat-skip")[0], logged("wrapup-chat-skip")
     # Short text before the call and a short closing -> the deny stays.
     out = wrap_turn("wrap-short", [("text", "→ self: plugin repo ของผมเอง"), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "รอคำตอบ")])
@@ -499,13 +511,13 @@ def selftest():
     out = wrap_turn("wrap-fence", [("text", fence), ("tool", "Bash", {}), ("tool", WRAP_UP, {"recap": "ตรวจแล้ว"}), ("text", "รันบล็อกด้านบนแล้วบอกผล")])
     assert out and out["reason"].startswith("wrapup-commands") and "never 'see above'" in out["reason"], out
     # The same fence repeated in the closing text -> pass; a lone wrap_up (one tool) still blocks.
-    assert wrap_turn("wrap-fence-ok", [("text", fence), ("tool", "Bash", {}), ("tool", WRAP_UP, {"recap": "ตรวจแล้ว"}), ("text", fence)]) is None
+    assert wrap_turn("wrap-fence-ok", [("text", fence), ("tool", "Bash", {}), ("tool", WRAP_UP, {"recap": "ตรวจแล้ว"}), ("text", "รอคุณ: " + fence)]) is None
     assert wrap_turn("wrap-lone", [("tool", WRAP_UP, box)])
     assert logged("wrapup-chat") and logged("wrapup-commands")
     # 8383b9e9 / 30a5c9e2 shape: the file ends at wrap_up (with an ask) + its tool_result when Stop fires.
     # time.sleep stands in for the late write: (i) the text lands during the wait -> pass; (ii) nothing lands -> deny, 0 chars.
     real_sleep, slept = time.sleep, []
-    for name, late in (("wrap-late", long_th), ("wrap-never", "")):
+    for name, late in (("wrap-late", "เสร็จ: " + long_th), ("wrap-never", "")):
         p = os.path.join(tmp, name + ".jsonl")
         with open(p, "w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "ข้อ 1 ย้ายไป Stop hook ตามที่เสนอ"}}, ensure_ascii=False) + "\n")
@@ -528,7 +540,7 @@ def selftest():
     # wrapup-duplicate (log only). dd23a238 23:44 shape: 323-char answer, 66-char progress line, wrap_up,
     # a 1993-char closing whose head paraphrases the answer -> one row.
     answer = "ผมว่าเอา backoffice-api ด้วยดี เพราะ local scope ไม่มีต้นทุน และ stack คนละแบบ (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "รายละเอียดด้านล่าง " * 11
-    closing = "ผมว่าเอา backoffice-api ด้วยดี ลง local scope ไม่มีต้นทุน และเป็นอีก stack (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "ขั้นตอน: ติดตั้ง แล้ววัด แล้วเทียบ " * 53
+    closing = "ผมว่าเอา backoffice-api ด้วยดี ลง local scope ไม่มีต้นทุน และเป็นอีก stack (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "ขั้นตอน: ติดตั้ง แล้ววัด แล้วเทียบ " * 53 + "\nเสร็จ"
     progress = "→ self: ติดตั้ง plugin ที่ local scope ของ backoffice-api แล้ววัดเทียบ"
     assert 300 <= len(answer) <= 350 and 60 <= len(progress) <= 72 and 1900 <= len(closing) <= 2100, (len(answer), len(progress), len(closing))
     dup0 = len(logged("wrapup-duplicate"))  # wrap-fence-ok above repeats its fence on purpose and counts as one
@@ -539,8 +551,20 @@ def selftest():
     assert len(logged("wrapup-duplicate")) == dup0 + 2
     # [short progress line][wrap_up][long closing] and a quoted spec repeated mid-closing under a different head -> no row.
     assert wrap_turn("dup-progress", [("text", progress), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", closing)]) is None
-    assert wrap_turn("dup-quote", [("text", answer), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "สรุปผลการวัด: ผ่าน 3 ใน 3 กรณี\n\n> " + answer + "\n\n" + closing[200:])]) is None
+    assert wrap_turn("dup-quote", [("text", answer), ("tool", "Bash", {}), ("tool", WRAP_UP, box), ("text", "เสร็จ — สรุปผลการวัด: ผ่าน 3 ใน 3 กรณี\n\n> " + answer + "\n\n" + closing[200:])]) is None
     assert len(logged("wrapup-duplicate")) == dup0 + 2, logged("wrapup-duplicate")
+    # Closing status line. 544a0e15 11-14 11:06Z: the closing opened "Item 4 เสร็จแล้ว" and the user asked
+    # "สรุปจบหรือยังไม่จบนะ" -> deny; รอคุณ on line 1, or เสร็จ on line 2 under "บันทึกแล้ว: <path>" -> pass.
+    item4 = "Item 4 เสร็จแล้ว ผมตรวจเอง 2 อย่าง:\n- `--selftest` ผ่าน (exit 0)\n- เทียบ output เก่ากับใหม่บนข้อมูลชุดเดียวกัน: บรรทัดเดิมเปลี่ยนแค่ label ของ row 1b"
+    recap = {"recap": "ตรวจแล้ว"}
+    out = wrap_turn("status-item4", [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", item4)])
+    assert out and out["reason"].startswith("wrapup-status") and "`รอคุณ`" in out["reason"], out
+    for name, text in (("status-wait", "รอคุณ: เลือก A หรือ B\n" + item4), ("status-saved", "บันทึกแล้ว: `memory/x.md`\nเสร็จ — " + item4)):
+        assert wrap_turn(name, [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", text)]) is None, name
+    assert run({"session_id": sid, "transcript_path": transcript("status-no-wrap", ["ขอ verify ที่นี่"], item4, ["Bash", "Bash"])}) is None
+    # English chat takes the English tokens.
+    assert check_wrapup(["Waiting on you: pick A or B"], (0, recap), False) == ([], [])
+    assert check_wrapup(["รอคุณ: เลือก A"], (0, recap), False)[0]
 
     # Resume with a new session id: the 300k line said before the resume still counts (6fbb0112 → 32391224).
     p = two_turns("resume", th, 331_000)
