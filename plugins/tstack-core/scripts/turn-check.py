@@ -42,6 +42,10 @@ transcript entry after the latest user message with text, and:
               PreToolUse time, and the app puts the closing message after the
               call, so a pre-call count refused 83 times on answers it could
               not see (d9b10a57 L435, 1ecce147 L838-883).
+              A transcript that ends at the wrap_up call with no text after it
+              is read once more after CLOSING_WAIT: the closing text record
+              lands up to ~50 ms after Stop fires (2026-11-20 retro: 9 of 9
+              `wrapup-chat` blocks in 8383b9e9 / 30a5c9e2 were false).
 
   wrapup-duplicate — the closing text's first DUP_HEAD chars paraphrase the
               head of a text block written before the wrap_up call (difflib
@@ -91,6 +95,7 @@ CONTEXT_LINE = re.compile(r"context\s*~?(\d+)k\s*/\s*1M", re.I)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 WRAP_UP = "mcp__ccd_turn__wrap_up"
 WRAPUP_MIN_CHAT = 200
+CLOSING_WAIT = 0.3
 DUP_HEAD, DUP_RATIO = 100, 0.70  # baseline: ~/.claude/handoffs/retro-2026-11-02/wrapup-dup-baseline.py
 SHELL_FENCE = re.compile(r"```(?:bash|sh|zsh|shell)\b")
 WRAPUP_HINT = "add ONLY what is missing (the commands / proposals) to the closing text after wrap_up; never repeat text already shown above, never 'see above'"
@@ -158,7 +163,7 @@ def said_band(entries) -> int:
     return top
 
 
-def load_turn(transcript_path: str):
+def load_turn(transcript_path: str, retry: bool = True):
     """Return (trigger prompt, assistant text blocks, (tool name, input) pairs, last context total, band said before this turn, wrap, own).
 
     wrap = (number of text blocks before the turn's last wrap_up call, its input), or None.
@@ -197,6 +202,9 @@ def load_turn(transcript_path: str):
         u = m.get("usage") or {}
         if u:
             usage = sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    if retry and wrap and wrap[0] == len(texts) and tools[-1][0] == WRAP_UP:
+        time.sleep(CLOSING_WAIT)
+        return load_turn(transcript_path, retry=False)
     return trigger, texts, tools, usage, said_band(entries[:start]), wrap, own
 
 
@@ -494,6 +502,29 @@ def selftest():
     assert wrap_turn("wrap-fence-ok", [("text", fence), ("tool", "Bash", {}), ("tool", WRAP_UP, {"recap": "ตรวจแล้ว"}), ("text", fence)]) is None
     assert wrap_turn("wrap-lone", [("tool", WRAP_UP, box)])
     assert logged("wrapup-chat") and logged("wrapup-commands")
+    # 8383b9e9 / 30a5c9e2 shape: the file ends at wrap_up (with an ask) + its tool_result when Stop fires.
+    # time.sleep stands in for the late write: (i) the text lands during the wait -> pass; (ii) nothing lands -> deny, 0 chars.
+    real_sleep, slept = time.sleep, []
+    for name, late in (("wrap-late", long_th), ("wrap-never", "")):
+        p = os.path.join(tmp, name + ".jsonl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "ข้อ 1 ย้ายไป Stop hook ตามที่เสนอ"}}, ensure_ascii=False) + "\n")
+            for n, i in (("Bash", {}), (WRAP_UP, box)):
+                f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": n, "input": i}]}}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}) + "\n")
+
+        def sleep(s, p=p, late=late):
+            slept.append(s)
+            if late:
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": late}]}}, ensure_ascii=False) + "\n")
+        time.sleep = sleep
+        try:
+            out = run({"session_id": sid, "transcript_path": p})
+        finally:
+            time.sleep = real_sleep
+        assert out is None if late else (out and out["reason"].startswith("wrapup-chat") and "0 chars" in out["reason"]), (name, out)
+    assert slept == [CLOSING_WAIT] * 2, slept
     # wrapup-duplicate (log only). dd23a238 23:44 shape: 323-char answer, 66-char progress line, wrap_up,
     # a 1993-char closing whose head paraphrases the answer -> one row.
     answer = "ผมว่าเอา backoffice-api ด้วยดี เพราะ local scope ไม่มีต้นทุน และ stack คนละแบบ (NestJS + bun) จะได้เห็นว่า hook ตัวเดียวกันทำงานต่างกันไหม " + "รายละเอียดด้านล่าง " * 11
