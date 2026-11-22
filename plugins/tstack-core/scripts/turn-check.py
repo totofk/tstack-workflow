@@ -274,7 +274,8 @@ def check_wrapup(texts, wrap, thai=True):
             out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
     if SHELL_FENCE.search(before) and not SHELL_FENCE.search(closing):
         out.append(f"wrapup-commands: a shell block sits only in text before the tool calls, which the app collapses — {WRAPUP_HINT}")
-    if not any(ln.startswith(STATUS[thai]) for ln in [ln.strip() for ln in closing.splitlines() if ln.strip()][:2]):
+    head = [re.sub(r"^[\W_]+", "", ln) for ln in closing.splitlines() if ln.strip()][:2]  # "**เสร็จ**", "✅ เสร็จ", "- Done"
+    if not any(ln.startswith(STATUS[thai]) for ln in head):
         tokens = " / ".join(f"`{s}`" for s in STATUS[thai])
         out.append(f"wrapup-status: neither of the first two lines of the closing text starts with {tokens} — open the closing message with the status of the task the user asked for; add only that line, never repeat the answer")
     ratio = max((difflib.SequenceMatcher(None, t[:DUP_HEAD], closing[:DUP_HEAD], autojunk=False).ratio() for t in texts[:k] if t.strip() and closing), default=0)
@@ -559,7 +560,8 @@ def selftest():
     recap = {"recap": "ตรวจแล้ว"}
     out = wrap_turn("status-item4", [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", item4)])
     assert out and out["reason"].startswith("wrapup-status") and "`รอคุณ`" in out["reason"], out
-    for name, text in (("status-wait", "รอคุณ: เลือก A หรือ B\n" + item4), ("status-saved", "บันทึกแล้ว: `memory/x.md`\nเสร็จ — " + item4)):
+    for name, text in (("status-wait", "รอคุณ: เลือก A หรือ B\n" + item4), ("status-saved", "บันทึกแล้ว: `memory/x.md`\nเสร็จ — " + item4),
+                       ("status-bold", "**ยังไม่เสร็จ**: " + item4), ("status-emoji", "✅ เสร็จ\n" + item4)):
         assert wrap_turn(name, [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", text)]) is None, name
     assert run({"session_id": sid, "transcript_path": transcript("status-no-wrap", ["ขอ verify ที่นี่"], item4, ["Bash", "Bash"])}) is None
     # English chat takes the English tokens.
