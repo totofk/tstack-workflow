@@ -2,6 +2,11 @@
 name: review-before-deliver
 description: >-
   Code review for the current repo's diff before delivery — never commits, pushes, or opens a PR, but DOES auto-apply low-cost correctness fixes to the working tree. Detects the repo, reuses that repo's own review rules (its reviewer skill named by `reviewer` in `workflow-config`, or its AGENTS.md / CLAUDE.md + framework best-practices), applies cheap+high-confidence fixes, reports everything, and stops. Use before delivering finished work, or as the review gate inside deliver-finished-task. Triggers: "review before deliver", "review only", "review my diff", "check before I push". Run it at apply-end (after lint/tsc, BEFORE verify) so findings can still be fixed without voiding a verify.
+hooks:
+  Stop:
+    - hooks:
+        - type: command
+          command: python3 "${CLAUDE_PLUGIN_ROOT}/skills/review-before-deliver/path-b-check.py"
 ---
 
 # Review Before Deliver
@@ -23,7 +28,8 @@ The review rules are never hard-coded here. They are always sourced from the rep
    - Large diffs piped through Bash get silently truncated here (`git diff … | grep` returned 185 of ~1,500 lines once). Run checklist greps on the working-tree files and check the line count against `git diff --stat` before trusting an all-zero result.
 
 2. Pick the rule source for THIS repo (decision = does the file exist):
-   - First, from the repo root: `find .claude .agents -maxdepth 3 -path '*reviewer*' \( -name SKILL.md -o -name AGENT.md -o -name '*reviewer*.md' \) 2>/dev/null`. It covers the five locations below and prints nothing when none exists. **Any line printed → the report never says "Rule source: Path B"**: take the configured reviewer's file when the bullets below resolve it, else the printed file, and say which (retro 2026-11-13: 3 of 3 headless runs printed Path B in repos that had a legacy `.claude/agents/*-code-reviewer/AGENT.md`).
+   - Reviewer files at the repo root of the directory this skill loaded in (run at load time): !`cd "$(/usr/bin/git rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd && find .claude .agents -maxdepth 3 -path '*reviewer*' \( -name SKILL.md -o -name AGENT.md -o -name '*reviewer*.md' \) 2>/dev/null; echo '(end of list)'` — a file listed here means Path A. A Stop hook of this skill denies a report that says "Rule source: Path B" while such a file exists (retro 2026-11-27 §3.1).
+   - Reviewing a different directory than the one above (another worktree): run this in its root: `find .claude .agents -maxdepth 3 -path '*reviewer*' \( -name SKILL.md -o -name AGENT.md -o -name '*reviewer*.md' \) 2>/dev/null`. It covers the five locations below and prints nothing when none exists. **Any line printed → the report never says "Rule source: Path B"**: take the configured reviewer's file when the bullets below resolve it, else the printed file, and say which (retro 2026-11-13: 3 of 3 headless runs printed Path B in repos that had a legacy `.claude/agents/*-code-reviewer/AGENT.md`).
    - `workflow-config reviewer` is a repo-relative path (contains `/`, e.g. `.claude/agents/line-connect-code-reviewer/AGENT.md`) → that file; it exists → Path A.
    - `workflow-config reviewer` names a skill (e.g. `code-reviewer`) → look for `<repo>/.claude/skills/<that name>/SKILL.md`, then `<repo>/.claude/agents/<that name>/AGENT.md`, then `<repo>/.claude/agents/<that name>.md`, then the cross-tool locations `<repo>/.agents/skills/<that name>/SKILL.md` and `<repo>/.agents/agents/<that name>.md`; **first hit wins → Path A.** No hit in any of the five → say so in one line before anything else (`reviewer "<name>" from <config file> resolves to no file in <repo> — falling back to <the find hit (Path A) | Path B>`) and put the same line in the report header; never fall back silently (2026-10-14 `54ed391f`: chat-commerce-web's configured reviewer existed nowhere and the review ran on Path B unannounced).
    - No `reviewer` configured → look for exactly one `*reviewer*` in the same five locations (`<repo>/.claude/skills/*reviewer*/SKILL.md`, `<repo>/.claude/agents/*reviewer*/AGENT.md`, `<repo>/.claude/agents/*reviewer*.md`, `<repo>/.agents/skills/*reviewer*/SKILL.md`, `<repo>/.agents/agents/*reviewer*.md`); found → Path A.

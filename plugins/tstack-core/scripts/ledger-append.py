@@ -230,12 +230,36 @@ def stub(transcript_path: str, session: str, path: str, agents_dir: str = AGENTS
     return added, pending
 
 
+def find_transcript(agent: str, root: str = os.path.expanduser("~/.claude/projects"), days: int = 3):
+    """Newest main transcript (modified in the last `days`) that holds the agent's hand-back; None if none."""
+    import glob
+    cut = time.time() - days * 86400
+    files = sorted((f for f in glob.glob(os.path.join(root, "*", "*.jsonl")) if os.path.getmtime(f) >= cut), key=os.path.getmtime, reverse=True)
+    return next((f for f in files if agent in open(f, encoding="utf-8", errors="replace").read()), None)
+
+
+def judge(path: str, agent: str, outcome: str, note: str = None, transcript: str = None, agents_dir: str = AGENTS_DIR) -> str:
+    """set_outcome; when the row is missing (judged in the same turn the agent handed back, before turn-check's
+    Stop stub — retro 2026-11-27 item 10) stub the transcript that holds the hand-back first, then judge."""
+    try:
+        return set_outcome(path, agent, outcome, note)
+    except ValueError as e:
+        if "has no row" not in str(e):
+            raise
+    t = transcript or find_transcript(agent)
+    if not t or agent not in agents_in(t, agents_dir):
+        raise ValueError(f"agent {agent!r} has no row in {path} and no recent transcript holds its hand-back (pass --transcript)")
+    stub(t, os.path.basename(t)[:-len(".jsonl")], path, agents_dir)
+    return set_outcome(path, agent, outcome, note)
+
+
 def parser():
     p = argparse.ArgumentParser(description="Append one validated row to the dispatch ledger, stub rows from a transcript, or set an outcome.")
     for name in ("session", "agent", "lane", "weight", "turns", "cost", "wall"):
         p.add_argument("--" + name)
     p.add_argument("--outcome", nargs="+", metavar=("OUTCOME|AGENT", "OUTCOME"), help="row outcome, or `<agent id> <outcome>` to judge an existing row")
     p.add_argument("--stub", metavar="TRANSCRIPT", help="append pending rows for the agents this transcript dispatched (needs --session)")
+    p.add_argument("--transcript", help="with --outcome: the transcript to stub a missing row from (default: newest one holding the agent)")
     p.add_argument("--note")
     p.add_argument("--model")
     p.add_argument("--date")
@@ -379,6 +403,16 @@ def selftest():
             raise AssertionError(f"accepted {bad}")
         except ValueError:
             pass
+    # Same-turn judgment (72b7e716 11-26 16:04): one hand-back, no row yet -> stub, then judge; an id the transcript lacks stays rejected.
+    fresh = os.path.join(tmp, "fresh.tsv")
+    one = transcript("same-turn", fg)
+    assert judge(fresh, "aa8a02b4475f1121f", "correct", transcript=one, agents_dir=agents).split("\t")[9] == "correct"
+    assert len(read_rows(fresh)) == 2, read_rows(fresh)
+    try:
+        judge(fresh, "a00000000000000ff", "correct", transcript=one, agents_dir=agents)
+        raise AssertionError("judged an id the transcript lacks")
+    except ValueError as e:
+        assert "no recent transcript" in str(e), e
     import shutil
     shutil.rmtree(tmp)
     print("ledger-append selftest ok")
@@ -395,7 +429,7 @@ def main():
             print(f"+{added} stub rows, {pending} pending outcome")
             return
         if a.outcome and len(a.outcome) == 2:
-            print(set_outcome(path, a.outcome[0], a.outcome[1], a.note))
+            print(judge(path, a.outcome[0], a.outcome[1], a.note, a.transcript))
             return
         missing = [n for n in ("session", "agent", "lane", "weight", "turns", "cost", "wall", "outcome") if not getattr(a, n)]
         if missing:

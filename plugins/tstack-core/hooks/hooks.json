@@ -48,6 +48,12 @@
         ]
       },
       {
+        "matcher": "Agent",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/headless-agent-gate.py\"" }
+        ]
+      },
+      {
         "matcher": "mcp__ccd_turn__wrap_up",
         "hooks": [
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/wrapup-check.py\"" }

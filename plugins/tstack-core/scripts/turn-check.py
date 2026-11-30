@@ -274,7 +274,9 @@ def check_wrapup(texts, wrap, thai=True):
             out.append(f"wrapup-chat: the closing text after wrap_up is {len(closing)} chars and the box shows only the recap and ask — {WRAPUP_HINT}")
     if SHELL_FENCE.search(before) and not SHELL_FENCE.search(closing):
         out.append(f"wrapup-commands: a shell block sits only in text before the tool calls, which the app collapses — {WRAPUP_HINT}")
-    head = [re.sub(r"^[\W_]+", "", ln) for ln in closing.splitlines() if ln.strip()][:2]  # "**เสร็จ**", "✅ เสร็จ", "- Done"
+    lines = lambda s: [re.sub(r"^[\W_]+", "", ln) for ln in s.splitlines() if ln.strip()]  # "**เสร็จ**", "✅ เสร็จ", "- Done"
+    # The fix line the deny asks for lands as a new block at the end (retro 2026-11-27 item 7c).
+    head = lines(closing)[:2] + lines(next((t for t in reversed(texts[k:]) if t.strip()), ""))[:1]
     if not any(ln.startswith(STATUS[thai]) for ln in head):
         tokens = " / ".join(f"`{s}`" for s in STATUS[thai])
         out.append(f"wrapup-status: neither of the first two lines of the closing text starts with {tokens} — open the closing message with the status of the task the user asked for; add only that line, never repeat the answer")
@@ -321,7 +323,11 @@ def run(d):
     step = band(usage or 0)
     boundary = any(b.startswith("boundary") for b in blocks)
     seen = state.get("logged", 0)
-    log(sid, [x for x in blocks + logs if not (x.startswith("boundary") and step <= seen)])
+    typed = kind(trigger) in ("typed", "pasted")
+    # Retro 2026-11-27 item 7: the stop_hook_active rerun repeated the blocked turn's rows (a), and a
+    # scheduled / queued turn is never blocked, so its wrapup-status row is noise (b).
+    if not d.get("stop_hook_active"):
+        log(sid, [x for x in blocks + logs if not (x.startswith("boundary") and step <= seen) and (typed or not x.startswith("wrapup-status"))])
     if boundary:
         state["logged"] = max(seen, step)
     if len(tools) < 2:
@@ -329,7 +335,7 @@ def run(d):
         # the boundary line is not owed on a short answer. A lone wrap_up call still owes its closing text.
         blocks = [b for b in blocks if b.startswith(("language", "wrapup"))]
     out = None
-    if blocks and kind(trigger) in ("typed", "pasted") and not d.get("stop_hook_active"):
+    if blocks and typed and not d.get("stop_hook_active"):
         if any(b.startswith("boundary") for b in blocks):
             state["blocked"] = step
         out = {"decision": "block", "reason": " | ".join(blocks)}
@@ -564,6 +570,27 @@ def selftest():
                        ("status-bold", "**ยังไม่เสร็จ**: " + item4), ("status-emoji", "✅ เสร็จ\n" + item4)):
         assert wrap_turn(name, [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", text)]) is None, name
     assert run({"session_id": sid, "transcript_path": transcript("status-no-wrap", ["ขอ verify ที่นี่"], item4, ["Bash", "Bash"])}) is None
+    # Retro 2026-11-27 item 7. (a) c7778287 11-30 08:50:16 -> 08:50:20: a blocked closing and its stop_hook_active
+    # rerun -> one wrapup-status row, not two. (c) the rerun's closing = old text + a new block opening รอคุณ -> pass.
+    before = len(logged("wrapup-status"))
+    wrap_turn("status-rerun", [("tool", "Bash", {}), ("tool", WRAP_UP, recap), ("text", item4)])
+    p = os.path.join(tmp, "status-rerun.jsonl")
+    assert len(logged("wrapup-status")) == before + 1
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "isMeta": True, "message": {"role": "user", "content": "Stop hook feedback:\nwrapup-status: …"}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": item4}]}}, ensure_ascii=False) + "\n")
+    assert run({"session_id": sid, "transcript_path": p, "stop_hook_active": True}) is None
+    assert len(logged("wrapup-status")) == before + 1, logged("wrapup-status")
+    assert check_wrapup(["ก่อน", item4, "รอคุณ: เลือก A หรือ B"], (1, recap)) == ([], []), check_wrapup(["ก่อน", item4, "รอคุณ"], (1, recap))
+    # (b) a scheduled routine's token-less closing -> no row, no block.
+    p = os.path.join(tmp, "status-sched.jsonl")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "<scheduled-task name=\"pr-review\"> automated run"}}) + "\n")
+        for n, i in (("Bash", {}), (WRAP_UP, recap)):
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": n, "input": i}]}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": item4}]}}, ensure_ascii=False) + "\n")
+    assert run({"session_id": sid, "transcript_path": p}) is None
+    assert len(logged("wrapup-status")) == before + 1, logged("wrapup-status")
     # English chat takes the English tokens.
     assert check_wrapup(["Waiting on you: pick A or B"], (0, recap), False) == ([], [])
     assert check_wrapup(["รอคุณ: เลือก A"], (0, recap), False)[0]
