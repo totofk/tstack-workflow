@@ -1,0 +1,9 @@
+name: check
+on: [push, pull_request]
+jobs:
+  skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No load-time shell blocks in skills (refused in claude -p)
+        run: "! grep -rn '!`' plugins/*/skills/*/SKILL.md"

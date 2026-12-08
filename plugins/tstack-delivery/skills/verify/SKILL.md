@@ -14,7 +14,7 @@ First line of the reply: `→ delegate: Opus (verify — adaptive loop)`. Only a
 ## 2. Preflight (done by me, in order)
 Size first: state the diff size and the path a real customer walks. A one-file UI change gets ONE end-to-end smoke of that path (to the last screen) + screenshot, not a scenario matrix; scale up only for FE↔BE contract, payload, or multi-module changes.
 
-Task home: `~/.claude/handoffs/<task>/verify/` — `mkdir -p` it and `touch ~/.claude/handoffs/<task>` so the 30-day cleanup sees the task as active. It survives sessions and travels with the handoff.
+Task home: `~/.claude/handoffs/<task>/verify/` — `mkdir -p` it and `touch ~/.claude/handoffs/<task>` so the 30-day cleanup sees the task as active. It survives sessions and travels with the handoff. Headless (`TSTACK_HEADLESS` set): `~/.claude/**` is not writable in `claude -p`; use the evidence directory the brief names for BRIEF.md, scripts and the report, and leave ledger rows to the orchestrator.
 
 **Private worktree, always.** Other sessions/agents work in the main tree concurrently, so the verify server never runs from it. The repo keeps one permanent launch entry per port in `launch.ports` (name = `launch.entry` with `{port}` filled in) that serves the worktree at `worktree` with `{port}` filled in — no `launch.json` edit (and no edit-gate round trip) per run:
 
